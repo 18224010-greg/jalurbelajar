@@ -47,11 +47,26 @@ services:
       API_KEY: ${API_KEY:?API_KEY belum diisi di .env}
     volumes:
       - ./gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./web:/usr/share/nginx/html/api/app:ro
     ports:
       - "80:80"
     depends_on:
       core:
         condition: service_healthy
+      consultation:
+        condition: service_healthy
+
+  consultation:
+    build: ./consultation
+    restart: unless-stopped
+    mem_limit: 192m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/consultation/health')"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
   # Tunnel ke internet. Tidak ikut menyala sampai kamu jalankan:
   #   docker compose --profile tunnel up -d
