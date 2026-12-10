@@ -14,7 +14,7 @@ Siswa memilih topik, mengerjakan kuis per modul, dan menerima rekomendasi modul 
 
 ```
 Internet -> Cloudflare Tunnel -> gateway (Nginx) -> core (FastAPI: API key / JWT) -> db (PostgreSQL)
-                                           -> consultation -> SpillSpot / ParkirKita
+                                           -> consultation -> core (lokasi terbit) / SpillSpot / ParkirKita
                                            -> web statis (/api/app/)
 ```
 
@@ -24,15 +24,17 @@ Internet -> Cloudflare Tunnel -> gateway (Nginx) -> core (FastAPI: API key / JWT
 | core | Logika JalurBelajar dan autentikasi (FastAPI) | 256 MB, 0.5 CPU |
 | db | PostgreSQL, tidak dibuka ke luar | 256 MB, 0.5 CPU |
 | tunnel | Cloudflare Tunnel (profil `tunnel`) | 128 MB, 0.25 CPU |
-| consultation | API cabang/tempat demo, ulasan dan parkir sekitar | 192 MB, 0.5 CPU |
+| consultation | Direktori lokasi mentor dan demo, ulasan dan parkir sekitar | 192 MB, 0.5 CPU |
 
-Semua container memakai `restart: unless-stopped`. Data di database adalah data uji.
+Semua container memakai `restart: unless-stopped`. Modul/kuis awal adalah contoh; akun, progres, dan lokasi mentor disimpan di PostgreSQL.
 
 Konsultasi menggunakan container terpisah di STB dengan endpoint publik read-only:
 `/api/branches`, `/api/branches/{id}`, `/api/branches/{id}/reviews`,
 `/api/branches/{id}/parking`, `/api/places`, dan `/api/consultation/health`.
-Tidak membutuhkan API key. Cabang, pemetaan SpillSpot, dan data mitra tetap demonstrasi;
-tidak ada booking atau jadwal tutor. Lihat [kontrak konsultasi](consultation/README.md).
+Tidak membutuhkan API key. Direktori menggabungkan lokasi mentor yang sudah dipublikasikan
+dengan tiga cabang demonstrasi. Lokasi diterbitkan sendiri oleh mentor, bukan hasil verifikasi;
+pemetaan SpillSpot hanya berlaku untuk demo. Tidak ada booking, pembayaran, atau jadwal.
+Lihat [kontrak konsultasi](consultation/README.md).
 
 ## Menjalankan (di STB atau komputer apa pun yang punya Docker)
 
@@ -55,7 +57,7 @@ docker compose --profile tunnel up -d
 
 1. Cari entri `pawm-tst-jaya` di API Registry kelas (spreadsheet bersama) untuk URL dan dokumentasinya.
 2. Minta **API key** ke kelompok PAWM TST Jaya (K02) lewat kontak anggota yang tercantum di API Registry atau grup kelas. API key tidak dicantumkan di dokumen ini.
-3. Sertakan header `X-API-Key: <API key>` pada setiap permintaan (kecuali `/api/health`, `/api/docs`, `/api/auth/register`, dan `/api/auth/login`).
+3. Sertakan header `X-API-Key: <API key>` pada endpoint belajar. Health/docs, registrasi/login siswa atau mentor, serta direktori publik `/api/mentor-locations` tidak memerlukan key.
 4. Tanpa key atau dengan key yang salah, layanan menjawab `401 Unauthorized`.
 
 Pengguna aplikasi tidak memakai API key. Mereka mendaftar lewat `POST /api/auth/register`, masuk lewat `POST /api/auth/login`, lalu mengirim `Authorization: Bearer <token>` (JWT, berlaku 7 hari). Pengguna login hanya dapat mengakses data miliknya sendiri; `student_id` diisi otomatis dari token (atau gunakan `me`).
@@ -72,6 +74,14 @@ Base URL: `https://pawm-tst-jaya.stei.site/api`
 | POST | `/auth/register` | Daftar akun pengguna (tanpa key) |
 | POST | `/auth/login` | Masuk, menerima token JWT (tanpa key) |
 | GET | `/auth/me` | Profil pengguna yang sedang login (Bearer) |
+| POST | `/auth/mentor/register` | Daftar akun mentor baru (tanpa key) |
+| POST | `/auth/mentor/login` | Masuk sebagai mentor, menerima JWT (tanpa key) |
+| GET | `/mentor/locations` | `{items,total}` semua lokasi milik mentor, termasuk draft (Bearer mentor) |
+| POST | `/mentor/locations` | Buat lokasi sendiri, default draft (Bearer mentor, 201) |
+| PUT | `/mentor/locations/{id}` | Ganti isi lokasi sendiri (Bearer mentor) |
+| DELETE | `/mentor/locations/{id}` | Hapus lokasi sendiri (Bearer mentor, 204 tanpa body) |
+| GET | `/mentor-locations` | `{items,total}` lokasi mentor yang dipublikasikan (publik) |
+| GET | `/mentor-locations/{id}` | Detail lokasi terbit; draft/hilang 404 (publik) |
 | GET | `/modules?topic=&level=` | Daftar modul. `level`: pemula, menengah, lanjut |
 | GET | `/modules/{id}/quiz` | Kuis sebuah modul (tanpa kunci jawaban) |
 | POST | `/quizzes/{id}/submit` | Kirim jawaban, terima skor |
@@ -109,6 +119,60 @@ Kode status: `200` berhasil, `201` akun dibuat, `401` API key atau token salah a
 
 Kontrak lengkap (OpenAPI) tersedia di `/api/openapi.json`.
 
+## Akun mentor dan penerbitan lokasi
+
+Registrasi siswa dan mentor menerima `{name,email,password}` tanpa field tambahan.
+Nama di-trim, tidak boleh kosong, maksimal 60 karakter; email di-trim/dijadikan huruf kecil
+dan maksimal 120 karakter; password 6–72 karakter memakai scrypt yang sama.
+Email unik di seluruh akun; duplikat menghasilkan 409 tanpa membuat profil mentor.
+`role` dari input ditolak (422), bukan cara mengubah akun siswa menjadi mentor.
+Login menerima hanya `{email,password}`. Login mentor menolak akun siswa (403);
+login umum tetap dapat dipakai mentor. Semua respons pengguna (`/auth/me`, registrasi,
+`TokenOut.user`) menambahkan `role: "student" | "mentor"` dari profil mentor tersimpan,
+bukan klaim JWT. JWT tetap berlaku tujuh hari. API key tidak dapat mengelola lokasi.
+
+Contoh body POST/PUT `/mentor/locations`:
+
+```json
+{"name":"Ruang Belajar","address":"Jalan Belajar 12","latitude":-6.9,"longitude":107.6,"description":"Belajar bersama","published":true}
+```
+
+`name` dan `address` di-trim dan wajib tidak kosong; batasnya 120 dan 500 karakter.
+`description` adalah string maksimal 2000 karakter, default `""` (bukan null).
+Latitude harus finite di [-90,90], longitude di [-180,180]. `published` boolean,
+default false; PUT mengganti seluruh isi dengan default yang sama. Field lain seperti
+`owner`, `mentor_id`, `mentor_name`, `id`, atau `role` ditolak dengan 422.
+Mentor hanya dapat melihat/mengubah/menghapus lokasi sendiri; ID milik mentor lain
+menghasilkan 404. Siswa/API key ditolak 403; tanpa token ditolak 401.
+
+Respons lokasi mencakup `id`, `branch_id` yang sama, `place_id` berbentuk
+`jalurbelajar-branch-{id}`, isi lokasi, `mentor_name`, `data_source="mentor"`,
+`demo_data=false`, `booking_available=false`, `consultation_type="tatap_muka"`,
+dan catatan belum diverifikasi. ID mentor >=1.000.000, terpisah dari demo 1–3.
+Direktori publik tidak memuat email/password/ID pemilik; draft dan lokasi yang dihapus
+tidak muncul. Data tersimpan lintas restart. Tidak ada booking, pembayaran, atau jadwal.
+
+## Pembaruan backend tanpa menghapus data
+
+Cadangkan database dan sumber deployment terlebih dahulu. Startup core memakai
+`Base.metadata.create_all` untuk menambah tabel `mentor_profiles` dan `mentor_locations`.
+Tidak ada perubahan/ALTER/DROP tabel `users`, reset pengguna/progres/kuis, atau migrasi
+role pada akun lama. Akun lama tetap siswa tanpa profil mentor. Pertahankan volume
+`db_data`, `.env`, dan JWT_SECRET lama; jangan jalankan `setup.sh` atau `down -v`.
+
+Compose mengatur konsultasi `CORE_URL=http://core:8000` dan menunggu core sehat.
+Konsultasi membaca `/mentor-locations` tanpa autentikasi, timeout 10 detik; kegagalan
+registry menghasilkan 502, bukan diam-diam menyembunyikan lokasi nyata.
+Setelah menyalin sumber, rebuild/recreate hanya layanan yang berubah:
+
+```sh
+docker compose up -d --build --no-deps --wait core
+docker compose up -d --build --no-deps --wait consultation
+```
+
+Tidak memerlukan port baru atau reset database.
+
+
 ## Aturan penilaian kuis
 
 Satu kuis memiliki beberapa pertanyaan pilihan ganda. Skor adalah jumlah jawaban benar.
@@ -142,14 +206,23 @@ sesi browser aktif. Perubahan web tidak perlu membuat ulang database atau core.
 
 ## Verifikasi integrasi
 
+Core (SQLite sementara, tidak menggunakan database produksi):
+
 ```sh
-cd consultation
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python -m unittest -v test_app
+cd core
+python3 -m venv .venv-test
+.venv-test/bin/pip install -r requirements-test.txt
+.venv-test/bin/python -m unittest -v test_mentor
 ```
 
-Saat deployment di STB, syntax gateway dan healthcheck core/konsultasi telah lulus;
-login, cabang, ulasan, dan parkir telah diuji melalui browser publik. Ketersediaan
-data mitra tetap bergantung pada layanan mereka. Tidak ada database, `.env`, token
-tunnel, password SSH, atau hasil build yang disertakan dalam perubahan ini.
+Konsultasi (semua HTTP memakai transport/dependency test, tanpa jaringan nyata):
+
+```sh
+cd consultation
+python3 -m venv .venv-test
+.venv-test/bin/pip install -r requirements.txt
+.venv-test/bin/python -m unittest -v test_app test_mentor_registry
+```
+
+Healthcheck hanya menunjukkan proses/database lokal sehat, bukan kesehatan mitra.
+Ketersediaan SpillSpot/ParkirKita tetap bergantung pada layanan mereka.
