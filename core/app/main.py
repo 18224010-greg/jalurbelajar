@@ -1,9 +1,14 @@
+import math
 import os
 import time
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, selectinload
@@ -46,8 +51,9 @@ app = FastAPI(
         "Layanan inti JalurBelajar: modul belajar, kuis, rekomendasi, dan progres siswa. "
         "Dua cara akses: (1) kelompok lain memakai header `X-API-Key`; "
         "(2) pengguna aplikasi mendaftar/login lewat `/auth/*` lalu memakai "
-        "`Authorization: Bearer <token>`. Hanya /health, /docs, /auth/register, dan "
-        "/auth/login yang terbuka. Data di sini adalah data uji."
+        "`Authorization: Bearer <token>`. Registrasi/login dan direktori "
+        "`/mentor-locations` bersifat publik; pengelolaan lokasi hanya untuk mentor. "
+        "Modul dan kuis berisi data uji."
     ),
     root_path=os.getenv("ROOT_PATH", ""),
     lifespan=lifespan,
@@ -79,38 +85,62 @@ def _student_id(user_id: int) -> str:
     return f"user-{user_id}"
 
 
-def _user_out(u: models.User) -> schemas.UserOut:
-    return schemas.UserOut(id=u.id, name=u.name, email=u.email, student_id=_student_id(u.id))
+def _user_out(u: models.User, db: Session) -> schemas.UserOut:
+    return schemas.UserOut(
+        id=u.id, name=u.name, email=u.email, student_id=_student_id(u.id),
+        role="mentor" if db.get(models.MentorProfile, u.id) is not None else "student",
+    )
 
 
-@app.post("/auth/register", response_model=schemas.UserOut, status_code=201, tags=["Akun"])
-def register(body: schemas.RegisterIn, db: Session = Depends(get_db)):
+def _register(body: schemas.RegisterIn, db: Session, *, mentor: bool):
     user = models.User(
-        name=body.name.strip(),
-        email=body.email.strip().lower(),
+        name=body.name, email=body.email.lower(),
         password_hash=hash_password(body.password),
     )
     db.add(user)
     try:
+        db.flush()
+        if mentor:
+            db.add(models.MentorProfile(user_id=user.id))
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "Email sudah terdaftar")
-    return _user_out(user)
+    return _user_out(user, db)
 
 
-@app.post("/auth/login", response_model=schemas.TokenOut, tags=["Akun"])
-def login(body: schemas.LoginIn, db: Session = Depends(get_db)):
+@app.post("/auth/register", response_model=schemas.UserOut, status_code=201, tags=["Akun"])
+def register(body: schemas.RegisterIn, db: Session = Depends(get_db)):
+    return _register(body, db, mentor=False)
+
+
+@app.post("/auth/mentor/register", response_model=schemas.UserOut, status_code=201, tags=["Akun"])
+def register_mentor(body: schemas.RegisterIn, db: Session = Depends(get_db)):
+    return _register(body, db, mentor=True)
+
+
+def _login(body: schemas.LoginIn, db: Session, *, mentor: bool):
     user = db.scalars(
         select(models.User).where(models.User.email == body.email.strip().lower())
     ).first()
     if user is None or not verify_password(body.password, user.password_hash):
         raise HTTPException(401, "Email atau password salah")
+    user_out = _user_out(user, db)
+    if mentor and user_out.role != "mentor":
+        raise HTTPException(403, "Akun ini bukan mentor")
     return schemas.TokenOut(
-        access_token=create_token(user.id),
-        expires_in=JWT_EXPIRE_SECONDS,
-        user=_user_out(user),
+        access_token=create_token(user.id), expires_in=JWT_EXPIRE_SECONDS, user=user_out,
     )
+
+
+@app.post("/auth/login", response_model=schemas.TokenOut, tags=["Akun"])
+def login(body: schemas.LoginIn, db: Session = Depends(get_db)):
+    return _login(body, db, mentor=False)
+
+
+@app.post("/auth/mentor/login", response_model=schemas.TokenOut, tags=["Akun"])
+def login_mentor(body: schemas.LoginIn, db: Session = Depends(get_db)):
+    return _login(body, db, mentor=True)
 
 
 @app.get("/auth/me", response_model=schemas.UserOut, tags=["Akun"])
@@ -120,7 +150,119 @@ def me(p: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     user = db.get(models.User, p.user_id)
     if user is None:
         raise HTTPException(401, "Pengguna tidak ditemukan")
-    return _user_out(user)
+    return _user_out(user, db)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request, exc):
+    # The JSON parser accepts bare NaN/Infinity; don't echo non-JSON floats in 422.
+    errors = exc.errors()
+    nonfinite = False
+    for error in errors:
+        value = error.get("input")
+        if isinstance(value, float) and not math.isfinite(value):
+            error["input"] = str(value)
+            nonfinite = True
+    if nonfinite:
+        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+    return await request_validation_exception_handler(request, exc)
+
+
+def _mentor(
+    p: Principal = Depends(get_principal), db: Session = Depends(get_db),
+) -> models.MentorProfile:
+    if p.kind != "user":
+        raise HTTPException(403, "Token Bearer mentor diperlukan")
+    profile = db.get(models.MentorProfile, p.user_id)
+    if profile is None:
+        raise HTTPException(403, "Akun ini bukan mentor")
+    return profile
+
+
+LOCATION_ID_OFFSET = 1_000_000
+
+
+def _location_out(location: models.MentorLocation) -> schemas.MentorLocationOut:
+    public_id = location.id + LOCATION_ID_OFFSET
+    return schemas.MentorLocationOut(
+        id=public_id, branch_id=public_id, place_id=f"jalurbelajar-branch-{public_id}",
+        name=location.name, address=location.address,
+        latitude=location.latitude, longitude=location.longitude,
+        description=location.description, published=location.published,
+        mentor_name=location.mentor.user.name,
+    )
+
+
+def _location_list(db: Session, *conditions):
+    locations = db.scalars(
+        select(models.MentorLocation).where(*conditions)
+        .options(selectinload(models.MentorLocation.mentor).selectinload(models.MentorProfile.user))
+        .order_by(models.MentorLocation.id)
+    )
+    items = [_location_out(location) for location in locations]
+    return schemas.MentorLocationList(items=items, total=len(items))
+
+
+@app.get("/mentor/locations", response_model=schemas.MentorLocationList, tags=["Lokasi mentor"])
+def own_locations(mentor: models.MentorProfile = Depends(_mentor), db: Session = Depends(get_db)):
+    return _location_list(db, models.MentorLocation.mentor_id == mentor.user_id)
+
+
+@app.post("/mentor/locations", response_model=schemas.MentorLocationOut, status_code=201, tags=["Lokasi mentor"])
+def create_location(
+    body: schemas.MentorLocationIn,
+    mentor: models.MentorProfile = Depends(_mentor), db: Session = Depends(get_db),
+):
+    location = models.MentorLocation(mentor_id=mentor.user_id, **body.model_dump())
+    db.add(location)
+    db.commit()
+    return _location_out(location)
+
+
+def _owned_location(location_id: int, mentor: models.MentorProfile, db: Session):
+    location = db.scalars(select(models.MentorLocation).where(
+        models.MentorLocation.id == location_id - LOCATION_ID_OFFSET,
+        models.MentorLocation.mentor_id == mentor.user_id,
+    )).first()
+    if location is None:
+        raise HTTPException(404, "Lokasi mentor tidak ditemukan")
+    return location
+
+
+@app.put("/mentor/locations/{location_id}", response_model=schemas.MentorLocationOut, tags=["Lokasi mentor"])
+def update_location(
+    location_id: int, body: schemas.MentorLocationIn,
+    mentor: models.MentorProfile = Depends(_mentor), db: Session = Depends(get_db),
+):
+    location = _owned_location(location_id, mentor, db)
+    for key, value in body.model_dump().items():
+        setattr(location, key, value)
+    db.commit()
+    return _location_out(location)
+
+
+@app.delete("/mentor/locations/{location_id}", status_code=204, tags=["Lokasi mentor"])
+def delete_location(
+    location_id: int, mentor: models.MentorProfile = Depends(_mentor), db: Session = Depends(get_db),
+):
+    db.delete(_owned_location(location_id, mentor, db))
+    db.commit()
+
+
+@app.get("/mentor-locations", response_model=schemas.MentorLocationList, tags=["Direktori publik"])
+def public_locations(db: Session = Depends(get_db)):
+    return _location_list(db, models.MentorLocation.published.is_(True))
+
+
+@app.get("/mentor-locations/{location_id}", response_model=schemas.MentorLocationOut, tags=["Direktori publik"])
+def public_location(location_id: int, db: Session = Depends(get_db)):
+    location = db.scalars(select(models.MentorLocation).where(
+        models.MentorLocation.id == location_id - LOCATION_ID_OFFSET,
+        models.MentorLocation.published.is_(True),
+    )).first()
+    if location is None:
+        raise HTTPException(404, "Lokasi mentor tidak ditemukan")
+    return _location_out(location)
 
 
 def _resolve_student(p: Principal, supplied: str | None, *, required: bool) -> str | None:
