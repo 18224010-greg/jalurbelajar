@@ -2,3 +2,10 @@
 *.db
 __pycache__/
 *.pyc
+.venv/
+web/
+web-backups/
+web-staging-*/
+*.tgz
+docker-compose.before-*.yml
+gateway/*.before-*.template

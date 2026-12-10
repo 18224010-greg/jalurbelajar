@@ -7,11 +7,15 @@ Siswa memilih topik, mengerjakan kuis per modul, dan menerima rekomendasi modul 
 - URL publik: https://pawm-tst-jaya.stei.site/api
 - Dokumentasi interaktif (Swagger): https://pawm-tst-jaya.stei.site/api/docs
 - Repositori aplikasi mobile (klien layanan ini): https://github.com/18224010-greg/jalurbelajar-app
+- Aplikasi web: https://pawm-tst-jaya.stei.site/api/app/
+- Dokumentasi konsultasi: https://pawm-tst-jaya.stei.site/api/consultation/docs
 
 ## Arsitektur
 
 ```
 Internet -> Cloudflare Tunnel -> gateway (Nginx) -> core (FastAPI: API key / JWT) -> db (PostgreSQL)
+                                           -> consultation -> SpillSpot / ParkirKita
+                                           -> web statis (/api/app/)
 ```
 
 | Container | Fungsi | Batas sumber daya |
@@ -20,10 +24,20 @@ Internet -> Cloudflare Tunnel -> gateway (Nginx) -> core (FastAPI: API key / JWT
 | core | Logika JalurBelajar dan autentikasi (FastAPI) | 256 MB, 0.5 CPU |
 | db | PostgreSQL, tidak dibuka ke luar | 256 MB, 0.5 CPU |
 | tunnel | Cloudflare Tunnel (profil `tunnel`) | 128 MB, 0.25 CPU |
+| consultation | API cabang/tempat demo, ulasan dan parkir sekitar | 192 MB, 0.5 CPU |
 
 Semua container memakai `restart: unless-stopped`. Data di database adalah data uji.
 
+Konsultasi menggunakan container terpisah di STB dengan endpoint publik read-only:
+`/api/branches`, `/api/branches/{id}`, `/api/branches/{id}/reviews`,
+`/api/branches/{id}/parking`, `/api/places`, dan `/api/consultation/health`.
+Tidak membutuhkan API key. Cabang, pemetaan SpillSpot, dan data mitra tetap demonstrasi;
+tidak ada booking atau jadwal tutor. Lihat [kontrak konsultasi](consultation/README.md).
+
 ## Menjalankan (di STB atau komputer apa pun yang punya Docker)
+
+Perintah `setup.sh` hanya untuk instalasi baru. Jangan membuat ulang `.env` atau
+menjalankan `docker compose down -v` pada deployment yang sudah berisi data.
 
 ```
 sh setup.sh                 # membuat .env berisi password dan API key acak
@@ -37,7 +51,7 @@ Tunnel ke internet (setelah `TUNNEL_TOKEN` diisi di `.env`):
 docker compose --profile tunnel up -d
 ```
 
-## Cara mendapat akses
+## Cara mendapat akses API belajar
 
 1. Cari entri `pawm-tst-jaya` di API Registry kelas (spreadsheet bersama) untuk URL dan dokumentasinya.
 2. Minta **API key** ke kelompok PAWM TST Jaya (K02) lewat kontak anggota yang tercantum di API Registry atau grup kelas. API key tidak dicantumkan di dokumen ini.
@@ -105,4 +119,37 @@ pada level terendah yang masih tersisa dalam topik yang diminta (pemula, menenga
 
 - `.env` berisi rahasia dan tidak ikut GitHub (`.gitignore`).
 - Port database tidak dipublikasikan.
-- Layanan integrasi, frontend, dan aplikasi mobile tidak dijalankan di STB.
+- API konsultasi dan web statis dijalankan di STB; server pengembangan Expo tidak diperlukan untuk akses publik.
+
+## Build aplikasi web
+
+Build dilakukan di laptop pada repository `jalurbelajar-app`, bukan pada STB:
+
+```sh
+npm ci
+npx expo export --platform web --output-dir dist-stb
+cp LUCIDE-LICENSE.txt dist-stb/
+```
+
+Salin isi `dist-stb/` ke direktori `web/` di samping `docker-compose.yml` sebelum
+menjalankan gateway. `web/` tidak masuk Git karena merupakan hasil build, bukan
+sumber aplikasi. Nginx menyajikan aset di `/api/app/`; prefix Expo sudah disesuaikan.
+Halaman root domain masih memakai rute panel lama Cloudflare, jadi gunakan `/api/app/`.
+
+Untuk pembaruan, cadangkan `web/`, kirim aset ber-hash terlebih dahulu, lalu ganti
+`index.html` secara atomik. Jangan hapus bundle lama yang mungkin masih digunakan
+sesi browser aktif. Perubahan web tidak perlu membuat ulang database atau core.
+
+## Verifikasi integrasi
+
+```sh
+cd consultation
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m unittest -v test_app
+```
+
+Saat deployment di STB, syntax gateway dan healthcheck core/konsultasi telah lulus;
+login, cabang, ulasan, dan parkir telah diuji melalui browser publik. Ketersediaan
+data mitra tetap bergantung pada layanan mereka. Tidak ada database, `.env`, token
+tunnel, password SSH, atau hasil build yang disertakan dalam perubahan ini.
