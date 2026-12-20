@@ -153,6 +153,7 @@ class MentorTests(unittest.TestCase):
         self.assertEqual(location["branch_id"], location_id)
         self.assertEqual(location["place_id"], f"jalurbelajar-branch-{location_id}")
         self.assertFalse(location["published"])
+        self.assertFalse(location["booking_available"])
         self.assertEqual(location["description"], "")
         self.assertEqual(self.client.get("/mentor-locations").json(), {"items": [], "total": 0})
         self.assertEqual(self.client.get(f"/mentor-locations/{location_id}").status_code, 404)
@@ -163,7 +164,7 @@ class MentorTests(unittest.TestCase):
         self.assertEqual(public, published)
         self.assertEqual(public["data_source"], "mentor")
         self.assertFalse(public["demo_data"])
-        self.assertFalse(public["booking_available"])
+        self.assertTrue(public["booking_available"])
         self.assertIn("belum diverifikasi", public["note"])
         for private in ("email", "password", "password_hash", "mentor_id", "user_id"):
             self.assertNotIn(private, public)

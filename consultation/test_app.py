@@ -4,7 +4,16 @@ from copy import deepcopy
 import httpx
 from fastapi.testclient import TestClient
 
-from app import app
+from app import app, get_mentor_registry
+
+
+def setUpModule():
+    # Existing provider tests exercise demos, never the networked mentor registry.
+    app.dependency_overrides[get_mentor_registry] = lambda: []
+
+
+def tearDownModule():
+    app.dependency_overrides.pop(get_mentor_registry, None)
 
 
 class ParkingFailureTests(unittest.TestCase):

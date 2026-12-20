@@ -116,3 +116,58 @@ class Registration(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     location: Mapped[MentorLocation] = relationship(back_populates="registrations")
     student: Mapped[User] = relationship()
+
+
+class ConsultationBooking(Base):
+    __tablename__ = "consultation_bookings"
+    __table_args__ = {"sqlite_autoincrement": True}
+    id: Mapped[int] = mapped_column(primary_key=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    mentor_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    location_id = mapped_column(
+        ForeignKey("mentor_locations.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    public_location_id: Mapped[int] = mapped_column(Integer, index=True)
+    location_name: Mapped[str] = mapped_column(String(120))
+    location_address: Mapped[str] = mapped_column(String(500))
+    mentor_name: Mapped[str] = mapped_column(String(60))
+    student_name: Mapped[str] = mapped_column(String(60))
+    scheduled_date: Mapped[str] = mapped_column(String(10))
+    scheduled_time: Mapped[str] = mapped_column(String(5))
+    duration_minutes: Mapped[int] = mapped_column(Integer)
+    topic: Mapped[str] = mapped_column(String(200))
+    notes: Mapped[str] = mapped_column(String(500), default="")
+    amount: Mapped[int] = mapped_column(Integer)
+    currency: Mapped[str] = mapped_column(String(3), default="IDR")
+    status: Mapped[str] = mapped_column(String(20), default="pending_payment", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+    paid_at = mapped_column(DateTime(timezone=True), nullable=True)
+    payments: Mapped[list["PaymentTransaction"]] = relationship(
+        back_populates="booking", order_by="PaymentTransaction.id"
+    )
+
+
+class PaymentTransaction(Base):
+    __tablename__ = "payment_transactions"
+    __table_args__ = {"sqlite_autoincrement": True}
+    id: Mapped[int] = mapped_column(primary_key=True)
+    booking_id: Mapped[int] = mapped_column(ForeignKey("consultation_bookings.id"), index=True)
+    order_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    provider: Mapped[str] = mapped_column(String(20), default="midtrans")
+    is_production: Mapped[bool] = mapped_column(Boolean, default=False)
+    amount: Mapped[int] = mapped_column(Integer)
+    currency: Mapped[str] = mapped_column(String(3), default="IDR")
+    status: Mapped[str] = mapped_column(String(20), default="creating", index=True)
+    snap_token = mapped_column(String(128), nullable=True)
+    redirect_url = mapped_column(String(2048), nullable=True)
+    provider_transaction_id = mapped_column(String(128), nullable=True)
+    provider_status = mapped_column(String(40), nullable=True)
+    fraud_status = mapped_column(String(40), nullable=True)
+    payment_type = mapped_column(String(40), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+    settled_at = mapped_column(DateTime(timezone=True), nullable=True)
+    booking: Mapped[ConsultationBooking] = relationship(back_populates="payments")
