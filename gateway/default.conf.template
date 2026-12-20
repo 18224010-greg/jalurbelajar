@@ -42,6 +42,14 @@ server {
         proxy_set_header X-Gateway-Auth "";
     }
 
+    # Webhook Midtrans diverifikasi dengan signature SHA-512 di service core, bukan X-API-Key.
+    location = /api/payments/midtrans/notification {
+        proxy_pass http://core:8000/payments/midtrans/notification;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Gateway-Auth "";
+    }
+
     location /api/ {
         limit_req zone=api_rate burst=20 nodelay;
         rewrite ^/api/(.*)$ /$1 break;

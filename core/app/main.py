@@ -9,11 +9,11 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, selectinload
 
-from . import models, schemas
+from . import models, payments, schemas
 from .db import Base, SessionLocal, engine, get_db
 from .security import (
     JWT_EXPIRE_SECONDS,
@@ -64,6 +64,7 @@ app.include_router(registrations_router)
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
 )
+app.include_router(payments.router)
 
 
 def _percentage(score: int, total: int) -> int:
@@ -191,6 +192,7 @@ def _location_out(location: models.MentorLocation) -> schemas.MentorLocationOut:
         name=location.name, address=location.address,
         latitude=location.latitude, longitude=location.longitude,
         description=location.description, published=location.published,
+        booking_available=location.published,
         mentor_name=location.mentor.user.name,
     )
 
@@ -247,7 +249,13 @@ def update_location(
 def delete_location(
     location_id: int, mentor: models.MentorProfile = Depends(_mentor), db: Session = Depends(get_db),
 ):
-    db.delete(_owned_location(location_id, mentor, db))
+    location = _owned_location(location_id, mentor, db)
+    db.execute(
+        update(models.ConsultationBooking)
+        .where(models.ConsultationBooking.location_id == location.id)
+        .values(location_id=None)
+    )
+    db.delete(location)
     db.commit()
 
 

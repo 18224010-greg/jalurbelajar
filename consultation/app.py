@@ -43,7 +43,7 @@ class Branch(BaseModel):
     latitude: float
     longitude: float
     consultation_type: Literal["tatap_muka"] = "tatap_muka"
-    booking_available: Literal[False] = False
+    booking_available: bool = False
     data_source: Literal["demo", "mentor"]
     demo_data: bool
     note: str
@@ -96,7 +96,7 @@ class Place(BaseModel):
     description: str = ""
     mentor_name: str | None = None
     consultation_type: Literal["tatap_muka"] = "tatap_muka"
-    booking_available: Literal[False] = False
+    booking_available: bool = False
     spillspot_place_id: str | None = Field(
         description="ID SpillSpot dari pemetaan demo; null untuk lokasi mentor yang belum dipetakan.",
     )
@@ -230,6 +230,7 @@ class RegistryLocation(BaseModel):
     mentor_name: str
     published: Literal[True]
     data_source: Literal["mentor"]
+    booking_available: bool = True
 
 
 class MentorRegistry(BaseModel):
@@ -255,6 +256,7 @@ async def get_mentor_registry(request: Request) -> list[Branch]:
             id=item.id, name=item.name, area=item.address, address=item.address,
             latitude=item.latitude, longitude=item.longitude, description=item.description,
             mentor_name=item.mentor_name, data_source="mentor", demo_data=False,
+            booking_available=item.booking_available,
             note=MENTOR_NOTE, parking_path=f"/api/branches/{item.id}/parking",
         )
         for item in registry.items
@@ -304,6 +306,7 @@ def _place_from_branch(branch: Branch) -> Place:
         longitude=branch.longitude,
         data_source=branch.data_source, demo_data=branch.demo_data, note=branch.note,
         description=branch.description, mentor_name=branch.mentor_name,
+        booking_available=branch.booking_available,
         spillspot_place_id=DEMO_SPILLSPOT_PLACE_IDS.get(branch.id) if branch.data_source == "demo" else None,
     )
 
