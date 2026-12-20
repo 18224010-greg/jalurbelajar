@@ -32,7 +32,19 @@ Konsultasi menggunakan container terpisah di STB dengan endpoint publik read-onl
 `/api/branches`, `/api/branches/{id}`, `/api/branches/{id}/reviews`,
 `/api/branches/{id}/parking`, `/api/places`, dan `/api/consultation/health`.
 Tidak membutuhkan API key. Cabang, pemetaan SpillSpot, dan data mitra tetap demonstrasi;
-tidak ada booking atau jadwal tutor. Lihat [kontrak konsultasi](consultation/README.md).
+ada pendaftaran siswa ke lokasi mentor (diterima/ditolak mentor), tetapi belum ada pembayaran atau jadwal tutor.
+
+### Pendaftaran siswa (core, perlu JWT)
+
+| Endpoint | Peran | Fungsi |
+|---|---|---|
+| `POST /locations/{id}/registrations` | siswa | daftar ke lokasi terbit (id publik ≥ 1.000.000), 409 bila masih ada pendaftaran aktif |
+| `GET /students/me/registrations` | siswa | daftar pendaftaranku |
+| `POST /registrations/{id}/cancel` | siswa | batalkan (dari menunggu/diterima) |
+| `GET /mentor/registrations?status=` | mentor | pendaftar di lokasi milik sendiri |
+| `POST /mentor/registrations/{id}/accept` / `reject` | mentor | putuskan (hanya dari menunggu) |
+
+Status: `menunggu` → `diterima` / `ditolak`; `dibatalkan` oleh siswa. `diterima` = menunggu pembayaran (pembayaran ditambahkan terpisah). Tabel `registrations` dibuat otomatis saat core start. Tes: `cd core && python -m unittest test_mentor test_registrations`. Lihat [kontrak konsultasi](consultation/README.md).
 
 ## Menjalankan (di STB atau komputer apa pun yang punya Docker)
 
