@@ -7,11 +7,15 @@ map $http_x_api_key $gateway_auth {
     "${API_KEY}" "key";
 }
 
+# Limit API bursts from one client.
+limit_req_zone $binary_remote_addr zone=api_rate:1m rate=10r/s;
+
 server {
     listen 80;
     server_tokens off;
     default_type application/json;
     client_max_body_size 1m;
+    limit_req_status 429;
 
     location = /api/app {
         return 302 /api/app/;
@@ -24,12 +28,14 @@ server {
     }
 
     location /api/consultation/ {
+        limit_req zone=api_rate burst=20 nodelay;
         proxy_pass http://consultation:8000;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
     }
 
     location ~ ^/api/(branches|places)(/|$) {
+        limit_req zone=api_rate burst=20 nodelay;
         proxy_pass http://consultation:8000;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
@@ -37,6 +43,7 @@ server {
     }
 
     location /api/ {
+        limit_req zone=api_rate burst=20 nodelay;
         rewrite ^/api/(.*)$ /$1 break;
         proxy_pass http://core:8000;
         proxy_set_header Host $host;
